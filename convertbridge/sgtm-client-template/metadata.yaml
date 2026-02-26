@@ -1,0 +1,230 @@
+___INFO___
+
+{
+  "type": "CLIENT",
+  "id": "convertbridge_client",
+  "version": 1,
+  "securityGroups": [],
+  "displayName": "ConvertBridge — Universal Event Client",
+  "brand": {
+    "id": "convertbridge",
+    "displayName": "ConvertBridge"
+  },
+  "description": "Receives JSON event payloads from browsers and backend services. Parses them into standardized Event Data for downstream tags (GA4, Meta CAPI, Google Ads, etc.).",
+  "containerContexts": [
+    "SERVER"
+  ]
+}
+
+___TEMPLATE_PARAMETERS___
+
+[
+  {
+    "type": "TEXT",
+    "name": "acceptedPath",
+    "displayName": "Request Path",
+    "simpleValueType": true,
+    "defaultValue": "/collect",
+    "help": "The URL path this client will claim. Default: /collect",
+    "valueValidators": [
+      {
+        "type": "NON_EMPTY"
+      },
+      {
+        "type": "REGEX",
+        "args": ["^/[a-zA-Z0-9/_-]+$"]
+      }
+    ]
+  },
+  {
+    "type": "TEXT",
+    "name": "apiSecret",
+    "displayName": "API Secret (Optional)",
+    "simpleValueType": true,
+    "defaultValue": "",
+    "help": "If set, requests must include this value in the x-convertbridge-key header. Leave empty for development.",
+    "valueValidators": []
+  },
+  {
+    "type": "CHECKBOX",
+    "name": "enableCors",
+    "displayName": "Enable CORS Headers",
+    "simpleValueType": true,
+    "defaultValue": true,
+    "help": "Adds Access-Control-Allow-Origin headers for browser requests."
+  },
+  {
+    "type": "TEXT",
+    "name": "allowedOrigins",
+    "displayName": "Allowed Origins (comma-separated)",
+    "simpleValueType": true,
+    "defaultValue": "",
+    "help": "Comma-separated list of allowed origins. Leave empty to allow all origins.",
+    "enablingConditions": [
+      {
+        "paramName": "enableCors",
+        "paramValue": true,
+        "type": "EQUALS"
+      }
+    ]
+  },
+  {
+    "type": "SELECT",
+    "name": "logLevel",
+    "displayName": "Log Level",
+    "simpleValueType": true,
+    "defaultValue": "error",
+    "macrosInSelect": false,
+    "selectItems": [
+      { "value": "none", "displayValue": "None" },
+      { "value": "error", "displayValue": "Errors Only" },
+      { "value": "debug", "displayValue": "Debug (verbose)" }
+    ]
+  }
+]
+
+___SANDBOXED_JS_FOR_SERVER___
+
+// See template.js — the full implementation
+
+___SERVER_PERMISSIONS___
+
+[
+  {
+    "instance": {
+      "key": "read_request",
+      "value": {
+        "requestAccess": "any",
+        "headerAccess": "any",
+        "queryParameterAccess": "any",
+        "bodyAccess": "any"
+      }
+    },
+    "clientAnnotations": {
+      "isEditedByUser": true
+    },
+    "isRequired": true
+  },
+  {
+    "instance": {
+      "key": "return_response",
+      "value": {}
+    },
+    "clientAnnotations": {
+      "isEditedByUser": true
+    },
+    "isRequired": true
+  },
+  {
+    "instance": {
+      "key": "run_container",
+      "value": {}
+    },
+    "clientAnnotations": {
+      "isEditedByUser": true
+    },
+    "isRequired": true
+  },
+  {
+    "instance": {
+      "key": "access_response",
+      "value": {
+        "writeResponseAccess": "any",
+        "writeHeaderAccess": "specific"
+      }
+    },
+    "clientAnnotations": {
+      "isEditedByUser": true
+    },
+    "isRequired": true
+  },
+  {
+    "instance": {
+      "key": "logging",
+      "value": {
+        "environments": "debug"
+      }
+    },
+    "clientAnnotations": {
+      "isEditedByUser": true
+    },
+    "isRequired": true
+  }
+]
+
+___TESTS___
+
+scenarios:
+  - name: "Valid purchase event is processed"
+    code: |
+      // Setup
+      mock('getRequestMethod', 'POST');
+      mock('getRequestPath', '/collect');
+      mock('getRequestBody', JSON.stringify({
+        event_name: 'purchase',
+        client_id: 'abc123',
+        value: 99.99,
+        currency: 'EUR',
+        transaction_id: 'txn_001',
+        items: [{ item_id: 'SKU001', item_name: 'Widget', price: 99.99, quantity: 1 }]
+      }));
+      mock('getRequestHeader', function(name) {
+        if (name === 'x-convertbridge-key') return '';
+        if (name === 'user-agent') return 'Mozilla/5.0';
+        return '';
+      });
+
+      // Run
+      runCode(data);
+
+      // Assert
+      assertApi('claimRequest').wasCalled();
+      assertApi('runContainer').wasCalled();
+      assertApi('setResponseStatus').wasCalledWith(200);
+
+  - name: "Invalid event name is rejected"
+    code: |
+      mock('getRequestMethod', 'POST');
+      mock('getRequestPath', '/collect');
+      mock('getRequestBody', JSON.stringify({ event_name: 'malicious_event' }));
+      mock('getRequestHeader', function() { return ''; });
+
+      runCode(data);
+
+      assertApi('claimRequest').wasCalled();
+      assertApi('setResponseStatus').wasCalledWith(400);
+      assertApi('runContainer').wasNotCalled();
+
+  - name: "GET requests are not claimed"
+    code: |
+      mock('getRequestMethod', 'GET');
+      mock('getRequestPath', '/collect');
+
+      runCode(data);
+
+      assertApi('claimRequest').wasNotCalled();
+
+  - name: "Wrong path is not claimed"
+    code: |
+      mock('getRequestMethod', 'POST');
+      mock('getRequestPath', '/other-endpoint');
+
+      runCode(data);
+
+      assertApi('claimRequest').wasNotCalled();
+
+  - name: "Authentication failure returns 401"
+    code: |
+      data.apiSecret = 'my-secret-key';
+      mock('getRequestMethod', 'POST');
+      mock('getRequestPath', '/collect');
+      mock('getRequestBody', JSON.stringify({ event_name: 'page_view' }));
+      mock('getRequestHeader', function(name) {
+        if (name === 'x-convertbridge-key') return 'wrong-key';
+        return '';
+      });
+
+      runCode(data);
+
+      assertApi('setResponseStatus').wasCalledWith(401);
+      assertApi('runContainer').wasNotCalled();
